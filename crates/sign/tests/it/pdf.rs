@@ -722,8 +722,9 @@ fn background_signature_image_moves_under_the_text_without_changing_integrity() 
             ..opts()
         };
         let bytes = pdfcraft_sign::sign(&open(&fixture()), &id, &options).unwrap();
-        let sig = signatures(&open(&bytes), &bytes, &TrustStore::default()).into_iter().find(|s| s.signed).unwrap();
-        assert_eq!((sig.status, sig.modification), (Status::Unknown, Modification::None));
+        let anchor = id.chain.first().cloned().unwrap_or_else(|| id.certificate.clone());
+        let sig = signatures(&open(&bytes), &bytes, &TrustStore { certs: vec![anchor] }).into_iter().find(|s| s.signed).unwrap();
+        assert_eq!((sig.status, sig.modification), (Status::Valid, Modification::None));
         let (content, resources) = appearance_of(&bytes, "Signature1");
         assert!(content.find("/Im1 Do").unwrap() < content.find("BT").unwrap());
         assert_eq!(content.matches(&name).count(), 1);
@@ -740,6 +741,39 @@ fn background_signature_image_moves_under_the_text_without_changing_integrity() 
     let (w2, h2, right, bottom) = sign_at(100, 100);
     assert_eq!((w, h), (w2, h2));
     assert!(left < right && bottom < top);
+}
+
+#[test]
+fn customized_image_sides_preserve_validity_and_move_the_text() {
+    use pdfcraft_sign::graphic::BackgroundPlacement;
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let anchor = id.chain.first().cloned().unwrap_or_else(|| id.certificate.clone());
+    let trust = TrustStore { certs: vec![anchor] };
+    let sign_with_layout = |graphic_layout, detail_alignment| {
+        let options = SignOptions {
+            graphic: Some(picture(true)),
+            graphic_background: Some(BackgroundPlacement::default()),
+            graphic_layout,
+            detail_font_max: Some(10),
+            detail_alignment,
+            ..opts()
+        };
+        let bytes = pdfcraft_sign::sign(&open(&fixture()), &id, &options).unwrap();
+        let sig = signatures(&open(&bytes), &bytes, &trust).into_iter().find(|s| s.signed).unwrap();
+        assert_eq!((sig.status, sig.modification), (Status::Valid, Modification::None));
+        let (content, _) = appearance_of(&bytes, "Signature1");
+        let image_line = content.lines().find(|l| l.contains("/Im1 Do")).unwrap();
+        let image_values: Vec<f64> = image_line.split_whitespace().skip(1).take(6).map(|v| v.parse().unwrap()).collect();
+        let text_line = content.lines().find(|l| l.contains(" Tm ")).unwrap();
+        let text_values: Vec<&str> = text_line.split_whitespace().collect();
+        (image_values[4], text_values[7].parse::<f64>().unwrap())
+    };
+    let (left_image, right_text) = sign_with_layout(1, 0);
+    let (right_image, left_text) = sign_with_layout(2, 0);
+    let (_, aligned_text) = sign_with_layout(2, 2);
+    assert!(left_image < right_image);
+    assert!(left_text < right_text);
+    assert!(left_text < aligned_text);
 }
 
 /// [`fixture`]'s page and "Approval" widget with extra entries: `page` (a `/Rotate`, say) and

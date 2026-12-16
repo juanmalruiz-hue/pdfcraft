@@ -1033,6 +1033,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn custom_signature_templates_round_trip_without_signing_credentials() {
+        let layout = SignLayout { mode: 0, x: 25, y: 80, size: 60, opacity: 35, font_size: 16, alignment: 1 };
+        let prefs = SignAppearancePrefs {
+            layout,
+            visible: [true, true, false, false, false, true],
+            presets: vec![SignPreset { name: "Example".into(), graphic: SignGraphic::Name, layout, visible: [true, false, false, false, false, true] }],
+        };
+        let json = serde_json::to_string(&prefs).unwrap();
+        let read: SignAppearancePrefs = serde_json::from_str(&json).unwrap();
+        assert_eq!(read, prefs);
+        assert!(appearance_from_flags(read.visible).date);
+        assert!(!appearance_from_flags(read.presets[0].visible).date);
+        assert!(!json.contains("password"));
+        assert!(!json.contains("private_key"));
+    }
+
     /// The preview's details are the stamp's: the label above the name, then each detail after
     /// its label, in the words given, and only the values when the labels are off.
     #[test]
