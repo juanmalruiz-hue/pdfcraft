@@ -111,6 +111,66 @@ pub enum SignGraphic {
     Image(SignatureImage),
 }
 
+/// User-editable image and text layout. The legacy left-hand image remains the default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SignLayout {
+    pub mode: u8,
+    pub x: u8,
+    pub y: u8,
+    pub size: u8,
+    pub opacity: u8,
+    pub font_size: u8,
+    pub alignment: u8,
+}
+
+impl Default for SignLayout {
+    fn default() -> Self {
+        Self { mode: 1, x: 50, y: 50, size: 100, opacity: 100, font_size: 12, alignment: 0 }
+    }
+}
+
+impl SignLayout {
+    pub(crate) fn placement(self) -> sign::graphic::BackgroundPlacement {
+        sign::graphic::BackgroundPlacement { x: self.x.min(100), y: self.y.min(100), size: self.size.clamp(1, 100), opacity: self.opacity.min(100) }
+    }
+    pub(crate) fn normalized(self) -> Self {
+        Self { mode: self.mode.min(2), x: self.x.min(100), y: self.y.min(100), size: self.size.clamp(1, 100),
+            opacity: self.opacity.min(100), font_size: self.font_size.clamp(3, 36), alignment: self.alignment.min(2) }
+    }
+}
+
+pub(crate) fn appearance_flags(a: &Appearance) -> [bool; 6] {
+    [a.name, a.date, a.reason, a.location, a.distinguished_name, a.labels]
+}
+
+pub(crate) fn appearance_from_flags(v: [bool; 6]) -> Appearance {
+    Appearance { name: v[0], date: v[1], reason: v[2], location: v[3], distinguished_name: v[4], labels: v[5] }
+}
+
+/// A local appearance template, not a certificate, private key or signing password.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SignPreset {
+    pub name: String,
+    pub graphic: SignGraphic,
+    pub layout: SignLayout,
+    pub visible: [bool; 6],
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SignAppearancePrefs {
+    pub layout: SignLayout,
+    pub visible: [bool; 6],
+    pub presets: Vec<SignPreset>,
+}
+
+impl Default for SignAppearancePrefs {
+    fn default() -> Self {
+        Self { layout: SignLayout::default(), visible: appearance_flags(&Appearance::default()), presets: Vec::new() }
+    }
+}
+
 /// The signing dialogs' state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SignDraft {
@@ -128,6 +188,10 @@ pub struct SignDraft {
     pub location: String,
     pub appearance: Appearance,
     pub graphic: SignGraphic,
+    pub layout: SignLayout,
+    pub presets: Vec<SignPreset>,
+    pub preset_name: String,
+    pub preset_index: usize,
     /// The image the dialog holds (remembered or chosen), so Image can be chosen again.
     pub image: Option<SignatureImage>,
     pub new_id: NewIdDraft,
@@ -152,6 +216,10 @@ impl SignDraft {
             location: String::new(),
             appearance: Appearance::default(),
             graphic: SignGraphic::Name,
+            layout: SignLayout::default(),
+            presets: Vec::new(),
+            preset_name: String::new(),
+            preset_index: 0,
             image: None,
             new_id: NewIdDraft::default(),
             error: None,
@@ -279,6 +347,9 @@ impl PdfCraftApp {
             SignGraphic::FillSign if self.signature.is_none() => SignGraphic::Name,
             g => g.clone(),
         };
+        draft.layout = self.sign_appearance.layout.normalized();
+        draft.appearance = appearance_from_flags(self.sign_appearance.visible);
+        draft.presets = self.sign_appearance.presets.iter().take(8).cloned().collect();
         if let SignGraphic::Image(image) = &self.sign_graphic {
             draft.image = Some(image.clone());
         }
@@ -489,6 +560,9 @@ impl PdfCraftApp {
             _ => None,
         };
         let choice = d.graphic.clone();
+        let layout = d.layout.normalized();
+        let flags = appearance_flags(&d.appearance);
+        let custom_image = matches!(&choice, SignGraphic::Image(_)) && graphic.is_some();
         let opts = SignOptions {
             field: d.field.clone(),
             page: d.page,
@@ -500,6 +574,10 @@ impl PdfCraftApp {
             // The labels the preview shows: in the interface language, or all in English.
             appearance_labels: appearance_labels(crate::i18n::current()).0,
             graphic,
+            graphic_background: custom_image.then(|| layout.placement()),
+            graphic_layout: layout.mode,
+            detail_font_max: custom_image.then_some(layout.font_size),
+            detail_alignment: if custom_image { layout.alignment } else { 0 },
             ..SignOptions::default()
         };
         // Signing saves, as in Acrobat: choose where (a cancelled save cancels signing). The
@@ -541,6 +619,8 @@ impl PdfCraftApp {
             #[cfg(target_os = "macos")]
             crate::macos_association::repair(&path);
             app.sign_graphic = choice;
+            app.sign_appearance.layout = layout;
+            app.sign_appearance.visible = flags;
             if let Some(view) = app.views.iter_mut().find(|v| v.id == doc_id) {
                 view.invalidate_content();
             }

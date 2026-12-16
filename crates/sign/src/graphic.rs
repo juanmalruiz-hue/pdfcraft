@@ -34,6 +34,18 @@ impl Default for BackgroundPlacement {
     }
 }
 
+impl BackgroundPlacement {
+    /// Fitted image rectangle in PDF coordinates. Used by the preview and the signed appearance.
+    pub fn image_rect(self, area: [f64; 4], width: u32, height: u32) -> [f64; 4] {
+        let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
+        let scale = (area[2].max(0.0) / w).min(area[3].max(0.0) / h) * f64::from(self.size.clamp(1, 100)) / 100.0;
+        let (iw, ih) = (w * scale, h * scale);
+        let x = area[0] + (area[2] - iw).max(0.0) * f64::from(self.x.min(100)) / 100.0;
+        let y = area[1] + (area[3] - ih).max(0.0) * f64::from(100 - self.y.min(100)) / 100.0;
+        [x, y, iw, ih]
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Graphic {
     /// Drawn strokes, y up, in units where the drawing pad is 1 wide (as Fill & Sign saves them).
@@ -121,11 +133,7 @@ impl Graphic {
         let Graphic::Image { width, height, rgba } = self else {
             return Err(bad("must be an image to use background placement"));
         };
-        let (w, h) = (f64::from(*width), f64::from(*height));
-        let scale = (area[2] / w).min(area[3] / h) * f64::from(placement.size.clamp(1, 100)) / 100.0;
-        let (iw, ih) = (w * scale, h * scale);
-        let x = area[0] + (area[2] - iw).max(0.0) * f64::from(placement.x.min(100)) / 100.0;
-        let y = area[1] + (area[3] - ih).max(0.0) * f64::from(100 - placement.y.min(100)) / 100.0;
+        let placed = placement.image_rect(area, *width, *height);
         let opacity = u16::from(placement.opacity.min(100));
         let adjusted = if opacity == 100 {
             Arc::clone(rgba)
@@ -137,7 +145,7 @@ impl Graphic {
             Arc::new(pixels)
         };
         let image = Graphic::Image { width: *width, height: *height, rgba: adjusted };
-        image.draw(doc, [x, y, iw, ih])
+        image.draw(doc, placed)
     }
 
     /// Check the graphic and draw it into `area` (`[x, y, w, h]` in the appearance's space):

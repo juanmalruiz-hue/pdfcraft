@@ -153,6 +153,8 @@ pub struct Signature {
     pub pad_coordinates: Option<bool>,
     pub signatures: Option<craft::review::ui::signature::SignatureSettings>,
     pub sign_graphic: Option<crate::sign_ui::SignGraphic>,
+    /// JSON text with the last layout and up to eight named appearance templates.
+    pub sign_appearance: Option<String>,
     pub digital_ids: Option<Vec<crate::DigitalIdEntry>>,
     /// PEM text of each trusted certificate.
     pub trusted: Option<Vec<String>>,
@@ -709,6 +711,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             pad_coordinates: Some(true),
             signatures,
             sign_graphic,
+            sign_appearance: None,
             digital_ids: r.list("digital_ids"),
             trusted: r.list("trusted"),
             custom_stamps: r.text("custom_stamps"),

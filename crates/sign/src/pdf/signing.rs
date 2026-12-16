@@ -89,6 +89,12 @@ pub struct SignOptions {
     pub graphic: Option<crate::graphic::Graphic>,
     /// Optional background placement for an imported image. None preserves the standard side-by-side layout.
     pub graphic_background: Option<crate::graphic::BackgroundPlacement>,
+    /// With custom image placement: 0 behind the text, 1 on the left, 2 on the right.
+    pub graphic_layout: u8,
+    /// Maximum point size of the detail text; it may shrink to fit the signature.
+    pub detail_font_max: Option<u8>,
+    /// Detail text alignment: 0 left, 1 centre, 2 right.
+    pub detail_alignment: u8,
 }
 
 /// What an encrypted document's permissions (ISO 32000-2 §7.6.4.2, Table 22) allow when it was
@@ -596,15 +602,21 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
         |l: &str| -> Vec<u8> { if let Some(m) = &metrics { literal(&m.encode(l).unwrap_or_else(|| win_ansi(l))) } else { literal(&win_ansi(l)) } };
     if w > 1.0 && h > 1.0 {
         let pad = (h * 0.06).clamp(1.0, 6.0);
+        let custom = opts.graphic_background.is_some() && opts.graphic.is_some();
+        let image_right = custom && opts.graphic_layout == 2 && !lines.is_empty();
+        let background = custom && opts.graphic_layout == 0;
         let (left_w, right_x) = match (&opts.graphic, a.name) {
-            (Some(_), _) if opts.graphic_background.is_some() => (w, pad),
+            (Some(_), _) if background => (w, pad),
+            (Some(_), _) if image_right => (w * 0.5, pad),
             (Some(_), _) if lines.is_empty() => (w, pad),
             (Some(_), _) | (None, true) => (w * 0.5, w * 0.5 + pad),
             (None, false) => (0.0, pad),
         };
-        let right_w = (w - right_x - pad).max(1.0);
+        let text_end = if image_right { w * 0.5 } else { w };
+        let right_w = (text_end - right_x - pad).max(1.0);
         if let Some(g) = &opts.graphic {
-            let area = [pad, pad, (left_w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0)];
+            let image_x = if image_right { w * 0.5 + pad } else { pad };
+            let area = [image_x, pad, (left_w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0)];
             let (ops, im) = match opts.graphic_background {
                 Some(placement) => g.draw_background(doc, area, placement)?,
                 None => g.draw(doc, area)?,
@@ -630,7 +642,8 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
             }
         }
         // The details, shrunk to fit the right side.
-        let mut size = (h / (lines.len().max(1) as f64 * 1.15)).min(12.0);
+        let max_size = f64::from(opts.detail_font_max.unwrap_or(12).clamp(3, 36));
+        let mut size = (h / (lines.len().max(1) as f64 * 1.15)).min(max_size);
         let wrapped = loop {
             let all: Vec<String> = lines.iter().flat_map(|l| wrap_text(l, size, right_w)).collect();
             if all.len() as f64 * size * 1.15 <= h - 2.0 * pad || size <= 3.0 {
@@ -640,7 +653,9 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
         };
         let mut y = h - pad - size * 0.9;
         for l in &wrapped {
-            out.extend(format!("/{font_tag} {} Tf 1 0 0 1 {} {} Tm ", fmt(size), fmt(right_x), fmt(y)).bytes());
+            let spare = (right_w - measure(l, size)).max(0.0);
+            let x = right_x + spare * f64::from(opts.detail_alignment.min(2)) / 2.0;
+            out.extend(format!("/{font_tag} {} Tf 1 0 0 1 {} {} Tm ", fmt(size), fmt(x), fmt(y)).bytes());
             out.extend(encode_line(l));
             out.extend_from_slice(b" Tj\n");
             y -= size * 1.15;

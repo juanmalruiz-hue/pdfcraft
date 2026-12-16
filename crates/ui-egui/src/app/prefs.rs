@@ -236,6 +236,7 @@ impl PdfCraftApp {
                 slots
             }),
             sign_graphic: Some(self.sign_graphic.clone()),
+            sign_appearance: json_text(&self.sign_appearance),
             // macOS Keychain and Windows store identities are read from their OS key stores each time.
             digital_ids: Some(
                 self.digital_ids.iter().filter(|e| !e.path.starts_with("keychain:") && !e.path.starts_with("windows:")).cloned().collect(),
@@ -627,6 +628,9 @@ impl PdfCraftApp {
         }
         // An unreadable choice (a damaged image) falls back to the name.
         self.sign_graphic = s.sign_graphic.clone().unwrap_or_default();
+        self.sign_appearance = s.sign_appearance.as_deref().and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
+        self.sign_appearance.layout = self.sign_appearance.layout.normalized();
+        self.sign_appearance.presets.truncate(8);
         if let Some(ids) = &s.digital_ids {
             self.digital_ids = ids.clone();
         }

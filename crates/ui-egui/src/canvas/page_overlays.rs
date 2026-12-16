@@ -585,6 +585,11 @@ impl PageOverlays<'_> {
     /// push buttons), and a read-only widget is left as it is drawn.
     fn paint_field_highlights(&self, draw: &Draw<'_>, style: &PageOverlaysStyle) {
         for field in self.doc.form.iter().filter(|f| f.kind != FormFieldKind::PushButton) {
+            // A completed signature is not an empty field to highlight. Keep the validation
+            // mark, tooltip, and panel independent of this visual preference.
+            if field.kind == FormFieldKind::Signature && self.doc.signatures.iter().any(|s| s.signed && s.field == field.name) {
+                continue;
+            }
             let required = field.has(pdfcraft_engine::field_flags::REQUIRED);
             let (width, line, edge) = if required {
                 (StrokeWidth::Thick, style.outline, style.required_edge)
@@ -658,8 +663,8 @@ impl PageOverlays<'_> {
             }
             let (icon, tone) = status_tone(badge.status);
             let Some(color) = style.tone(tone) else { continue };
-            // The outline stands outside the widget: the stroke is inside its rectangle, so grow it.
-            draw.stroke(&PaintShape::Rect(rect.expand(style.outline), style.corners), StrokeWidth::Thick, color);
+            // No decorative outline around an already signed field. The independent status
+            // mark and the signature panel still report valid, unknown and invalid signatures.
             if let Some(mark) = verdict_mark_rect(rect, self.xf.rect, mark_anchor(&self.xf, info, self.page, badge.rect)) {
                 let side = mark.width() * MARK_ICON_SHARE;
                 draw.icon(Rect::from_center_size(mark.center(), Vec2::splat(side)), &IconSpec::svg(icon).color(color));

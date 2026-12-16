@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use craft::behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
 use craft::host::PickRequest;
-use craft::review::SavedSignature;
+use craft::review::{SavedSignature, SignatureImage};
 use craft::review::ui::signature::paint_signature;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
@@ -22,9 +22,11 @@ use craft::ui::primitives::PaintShape;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::style::DataColor;
 use craft::ui::text::TextField;
+use craft_ui::value_drag::Slider;
 
 use super::{
-    Appearance, AppearanceLabels, DigitalIdEntry, KEY_ALGORITHMS, NewIdDraft, PdfCraftApp, SignDraft, SignGraphic, SignStep, StatusCaptions, sign,
+    Appearance, AppearanceLabels, DigitalIdEntry, KEY_ALGORITHMS, NewIdDraft, PdfCraftApp, SignDraft, SignGraphic, SignLayout, SignPreset, SignStep, StatusCaptions,
+    appearance_flags, appearance_from_flags, sign,
 };
 use crate::FilePurpose;
 
@@ -72,6 +74,7 @@ struct Asked {
     image: bool,
     /// Enter in the password field.
     submit: bool,
+    presets_changed: bool,
 }
 
 /// Shows the signing dialog while a signing draft is open, and carries out what it asks.
@@ -121,6 +124,9 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 true
             })
     };
+    if asked.presets_changed && let Some(draft) = app.sign_draft.as_ref() {
+        app.sign_appearance.presets = draft.presets.clone();
+    }
     if out.closed.is_some() {
         // Escape and Cancel; the draft's `Drop` clears the passwords.
         app.sign_draft = None;
@@ -454,6 +460,144 @@ fn preview(ui: &mut egui::Ui, name: &str, a: &Appearance, lines: &[String], grap
     });
 }
 
+/// Draw the image and the text together; image coordinates are shared with the PDF writer.
+fn image_preview(ui: &mut egui::Ui, image: &SignatureImage, layout: &mut SignLayout, field: Option<[f64; 4]>, lines: &[String]) {
+    use egui::{Align2, Color32, FontId, Rect, Sense, pos2, vec2};
+    use std::hash::{Hash, Hasher};
+    *layout = layout.normalized();
+    let (w, h) = field.map(|r| ((r[2] - r[0]).abs(), (r[3] - r[1]).abs()))
+        .filter(|(w,h)| w.is_finite() && h.is_finite() && *w > 1.0 && *h > 1.0).unwrap_or((200.0, 70.0));
+    let scale = (f64::from(ui.available_width().clamp(80.0, 380.0)) / w).min(150.0 / h);
+    let (rect, response) = ui.allocate_exact_size(vec2((w * scale) as f32, (h * scale) as f32), Sense::click_and_drag());
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, egui::CornerRadius::ZERO, Color32::WHITE);
+    let pad = (h * 0.06).clamp(1.0, 6.0);
+    let half = layout.mode != 0 && !lines.is_empty();
+    let area_width = if half { w * 0.5 } else { w };
+    let area_x = if half && layout.mode == 2 { w * 0.5 + pad } else { pad };
+    let area = [area_x, pad, (area_width - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0)];
+    let image_rect = |l: SignLayout| l.placement().image_rect(area, image.width(), image.height());
+    let old = image_rect(*layout);
+    if (response.dragged() || response.clicked()) && let Some(at) = response.interact_pointer_pos() {
+        let px = f64::from(at.x - rect.min.x) / scale;
+        let py = f64::from(rect.max.y - at.y) / scale;
+        let free_x = area[2] - old[2];
+        let free_y = area[3] - old[3];
+        if free_x > 0.001 {
+            layout.x = (((px - area[0] - old[2] / 2.0) / free_x) * 100.0).round().clamp(0.0, 100.0) as u8;
+        }
+        if free_y > 0.001 {
+            layout.y = (((area[1] + area[3] - py - old[3] / 2.0) / free_y) * 100.0).round().clamp(0.0, 100.0) as u8;
+        }
+    }
+    let [ix, iy, iw, ih] = image_rect(*layout);
+    let image_box = Rect::from_min_size(pos2(rect.min.x + (ix * scale) as f32, rect.max.y - ((iy + ih) * scale) as f32), vec2((iw * scale) as f32, (ih * scale) as f32));
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    image.width().hash(&mut hasher);
+    image.height().hash(&mut hasher);
+    image.rgba().hash(&mut hasher);
+    let hash = hasher.finish();
+    let id = response.id.with("signature-preview-texture");
+    let cached = ui.data(|d| d.get_temp::<(u64, egui::TextureHandle)>(id));
+    let texture = if let Some((_, tex)) = cached.filter(|(key, _)| *key == hash) {
+        tex
+    } else {
+        let pixels = egui::ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.rgba());
+        let tex = ui.ctx().load_texture("signature-layout-preview", pixels, egui::TextureOptions::LINEAR);
+        ui.data_mut(|d| d.insert_temp(id, (hash, tex.clone())));
+        tex
+    };
+    painter.image(texture.id(), image_box, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        Color32::from_white_alpha((u16::from(layout.opacity) * 255 / 100) as u8));
+
+    // The PDF's Helvetica/Inter layout, including the same automatic shrink-to-fit rule.
+    let x = if half && layout.mode == 1 { w * 0.5 + pad } else { pad };
+    let text_end = if half && layout.mode == 2 { w * 0.5 } else { w };
+    let text_width = (text_end - x - pad).max(1.0);
+    let unicode = lines.iter().any(|l| pdfcraft_fonts::first_undrawable(l).is_some());
+    let measure = |s: &str, size| if unicode { pdfcraft_fonts::inter_width(s, size) } else { pdfcraft_fonts::helvetica_width(s, size) };
+    let mut size = (h / (lines.len().max(1) as f64 * 1.15)).min(f64::from(layout.font_size));
+    let wrapped = loop {
+        let all: Vec<String> = lines.iter().flat_map(|l| if unicode {
+            pdfcraft_fonts::wrap_with(l, size, text_width, pdfcraft_fonts::inter_width)
+        } else { pdfcraft_fonts::wrap(l, size, text_width) }).collect();
+        if all.len() as f64 * size * 1.15 <= h - 2.0 * pad || size <= 3.0 { break all; }
+        size *= 0.9;
+    };
+    for (i, line) in wrapped.iter().enumerate() {
+        let extra = (text_width - measure(line, size)).max(0.0) * f64::from(layout.alignment) / 2.0;
+        painter.text(pos2(rect.min.x + ((x + extra) * scale) as f32, rect.min.y + ((pad + i as f64 * size * 1.15) * scale) as f32),
+            Align2::LEFT_TOP, line, FontId::proportional((size * scale) as f32), Color32::BLACK);
+    }
+    caption(tl!("Drag the image or use the position controls. Preview is approximate.")).show(ui);
+}
+
+fn layout_slider(ui: &mut egui::Ui, label: &str, value: &mut u8, min: u8, max: u8) {
+    let mut n = f64::from(*value);
+    caption(label).show(ui);
+    Slider::new(Bind::bound(&mut n), f64::from(min)..=f64::from(max)).step(1.0).label(label).show(ui);
+    *value = n.round().clamp(f64::from(min), f64::from(max)) as u8;
+}
+
+fn image_controls(ui: &mut egui::Ui, layout: &mut SignLayout) {
+    RadioGroup::new(tl!("Image position"), Bind::bound(&mut layout.mode)).show(ui, |ui, _| {
+        Radio::new(0u8).label(tl!("Background")).show(ui);
+        Radio::new(1u8).label(tl!("Left")).show(ui);
+        Radio::new(2u8).label(tl!("Right")).show(ui);
+    });
+    layout_slider(ui, tl!("Horizontal position (%)"), &mut layout.x, 0, 100);
+    layout_slider(ui, tl!("Vertical position (%)"), &mut layout.y, 0, 100);
+    layout_slider(ui, tl!("Image size (%)"), &mut layout.size, 1, 100);
+    layout_slider(ui, tl!("Opacity (%)"), &mut layout.opacity, 0, 100);
+    layout_slider(ui, tl!("Maximum font size (pt)"), &mut layout.font_size, 3, 36);
+    RadioGroup::new(tl!("Text alignment"), Bind::bound(&mut layout.alignment)).show(ui, |ui, _| {
+        Radio::new(0u8).label(tl!("Left")).show(ui);
+        Radio::new(1u8).label(tl!("Center")).show(ui);
+        Radio::new(2u8).label(tl!("Right")).show(ui);
+    });
+    if Button::new(tl!("Reset appearance")).show(ui).clicked() {
+        *layout = SignLayout::default();
+    }
+}
+
+fn template_controls(ui: &mut egui::Ui, d: &mut SignDraft, asked: &mut Asked) {
+    if !d.presets.is_empty() {
+        d.preset_index = d.preset_index.min(d.presets.len() - 1);
+        let entries: Vec<Entry<usize>> = d.presets.iter().enumerate().map(|(i, p)| Entry::new(i, p.name.clone())).collect();
+        Field::new(tl!("Signature template")).show(ui, |ui, _| {
+            Select::new(tl!("Signature template"), Bind::bound(&mut d.preset_index), &entries).show(ui);
+        });
+        if Button::new(tl!("Load template")).show(ui).clicked() && let Some(p) = d.presets.get(d.preset_index).cloned() {
+            d.graphic = p.graphic;
+            if let SignGraphic::Image(image) = &d.graphic { d.image = Some(image.clone()); }
+            d.layout = p.layout.normalized();
+            d.appearance = appearance_from_flags(p.visible);
+            d.preset_name = p.name;
+        }
+        if Button::new(tl!("Delete template")).show(ui).clicked() && d.preset_index < d.presets.len() {
+            d.presets.remove(d.preset_index);
+            d.preset_index = 0;
+            asked.presets_changed = true;
+        }
+    }
+    Field::new(tl!("Template name")).show(ui, |ui, _| {
+        TextField::new(tl!("Template name"), Bind::bound(&mut d.preset_name)).show(ui);
+    });
+    let name: String = d.preset_name.trim().chars().take(80).collect();
+    let existing = d.presets.iter().position(|p| p.name == name);
+    if Button::new(tl!("Save template")).enabled(!name.is_empty() && (existing.is_some() || d.presets.len() < 8)).show(ui).clicked() {
+        let preset = SignPreset { name, graphic: d.graphic.clone(), layout: d.layout.normalized(), visible: appearance_flags(&d.appearance) };
+        if let Some(i) = existing {
+            d.presets[i] = preset;
+            d.preset_index = i;
+        } else {
+            d.presets.push(preset);
+            d.preset_index = d.presets.len() - 1;
+        }
+        asked.presets_changed = true;
+    }
+}
+
 /// Sign as: appearance, graphic, permissions, reason, location and the ID's password.
 fn sign_as(
     ui: &mut egui::Ui,
@@ -473,7 +617,11 @@ fn sign_as(
         let graphic = graphic_of(saved, &d.graphic);
         let (labels, in_english) = appearance_labels(crate::i18n::current());
         let lines = detail_lines(&d.appearance, &labels, &entry.name, &d.reason, &d.location, date);
-        preview(ui, &entry.name, &d.appearance, &lines, graphic);
+        if let SignGraphic::Image(image) = &d.graphic {
+            image_preview(ui, image, &mut d.layout, d.rect, &lines);
+        } else {
+            preview(ui, &entry.name, &d.appearance, &lines, graphic);
+        }
         if in_english && d.appearance.labels {
             caption(english_note).show(ui);
         }
@@ -509,6 +657,10 @@ fn sign_as(
         if Button::new(tl!("Choose image…")).show(ui).clicked() {
             asked.image = true;
         }
+        if matches!(&d.graphic, SignGraphic::Image(_)) {
+            image_controls(ui, &mut d.layout);
+        }
+        template_controls(ui, d, asked);
     } else {
         caption(tl!("The signature will be invisible.")).show(ui);
     }
