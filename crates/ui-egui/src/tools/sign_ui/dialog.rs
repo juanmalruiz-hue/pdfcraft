@@ -532,7 +532,7 @@ fn image_preview(ui: &mut egui::Ui, image: &SignatureImage, layout: &mut SignLay
     caption(tl!("Drag the image or use the position controls. Preview is approximate.")).show(ui);
 }
 
-fn layout_slider(ui: &mut egui::Ui, label: &str, value: &mut u8, min: u8, max: u8) {
+fn layout_slider(ui: &mut egui::Ui, label: &'static str, value: &mut u8, min: u8, max: u8) {
     let mut n = f64::from(*value);
     caption(label).show(ui);
     Slider::new(Bind::bound(&mut n), f64::from(min)..=f64::from(max)).step(1.0).label(label).show(ui);
