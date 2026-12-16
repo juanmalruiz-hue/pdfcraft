@@ -710,6 +710,38 @@ fn visible_signatures_show_a_drawn_typed_or_image_graphic() {
     assert!(!invisible.windows(6).any(|w| w == b"/Image"));
 }
 
+#[test]
+fn background_signature_image_moves_under_the_text_without_changing_integrity() {
+    use pdfcraft_sign::graphic::BackgroundPlacement;
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let name = format!("({})", id.certificate.display_name());
+    let sign_at = |x, y| {
+        let options = SignOptions {
+            graphic: Some(picture(true)),
+            graphic_background: Some(BackgroundPlacement { x, y, size: 50, opacity: 50 }),
+            ..opts()
+        };
+        let bytes = pdfcraft_sign::sign(&open(&fixture()), &id, &options).unwrap();
+        let sig = signatures(&open(&bytes), &bytes, &TrustStore::default()).into_iter().find(|s| s.signed).unwrap();
+        assert_eq!((sig.status, sig.modification), (Status::Unknown, Modification::None));
+        let (content, resources) = appearance_of(&bytes, "Signature1");
+        assert!(content.find("/Im1 Do").unwrap() < content.find("BT").unwrap());
+        assert_eq!(content.matches(&name).count(), 1);
+        let doc = open(&bytes);
+        let xobjects = doc.resolve(resources.get(b"XObject").unwrap()).as_dict().cloned().unwrap();
+        let Object::Stream(im) = &*doc.resolve(xobjects.get(b"Im1").unwrap()) else { panic!("no image") };
+        let Object::Stream(mask) = &*doc.resolve(im.dict.get(b"SMask").unwrap()) else { panic!("no alpha mask") };
+        assert_eq!(&mask.decoded().unwrap()[..2], &[64, 128]);
+        let line = content.lines().find(|l| l.contains("/Im1 Do")).unwrap();
+        let values: Vec<f64> = line.split_whitespace().skip(1).take(6).map(|v| v.parse().unwrap()).collect();
+        (values[0], values[3], values[4], values[5])
+    };
+    let (w, h, left, top) = sign_at(0, 0);
+    let (w2, h2, right, bottom) = sign_at(100, 100);
+    assert_eq!((w, h), (w2, h2));
+    assert!(left < right && bottom < top);
+}
+
 /// [`fixture`]'s page and "Approval" widget with extra entries: `page` (a `/Rotate`, say) and
 /// `widget` (an `/MK`); `pages` goes on the page tree node, where `/Rotate` is inheritable.
 fn rotated_fixture(pages: &str, page: &str, widget: &str) -> Vec<u8> {

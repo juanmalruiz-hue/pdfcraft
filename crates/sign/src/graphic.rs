@@ -17,6 +17,23 @@ const MAX_POINTS: usize = 300_000;
 const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 1 << 24;
 
+/// Placement of an imported image behind the visible signature's detail text.
+/// All values are percentages. Position is measured from the left and top of
+/// the remaining space after fitting the image. Size preserves its aspect ratio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackgroundPlacement {
+    pub x: u8,
+    pub y: u8,
+    pub size: u8,
+    pub opacity: u8,
+}
+
+impl Default for BackgroundPlacement {
+    fn default() -> Self {
+        Self { x: 50, y: 50, size: 100, opacity: 100 }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Graphic {
     /// Drawn strokes, y up, in units where the drawing pad is 1 wide (as Fill & Sign saves them).
@@ -93,6 +110,34 @@ impl Graphic {
             return Err(bad(&format!("has {points} points; at most {MAX_POINTS}")));
         }
         Ok(())
+    }
+
+    /// Draw an imported image behind the details, using the same PDF image and
+    /// soft-mask path as the ordinary graphic. `area` uses PDF coordinates (y up).
+    pub(crate) fn draw_background(
+        &self, doc: &mut Document, area: [f64; 4], placement: BackgroundPlacement,
+    ) -> Result<(String, Option<ObjRef>), SignError> {
+        self.check()?;
+        let Graphic::Image { width, height, rgba } = self else {
+            return Err(bad("must be an image to use background placement"));
+        };
+        let (w, h) = (f64::from(*width), f64::from(*height));
+        let scale = (area[2] / w).min(area[3] / h) * f64::from(placement.size.clamp(1, 100)) / 100.0;
+        let (iw, ih) = (w * scale, h * scale);
+        let x = area[0] + (area[2] - iw).max(0.0) * f64::from(placement.x.min(100)) / 100.0;
+        let y = area[1] + (area[3] - ih).max(0.0) * f64::from(100 - placement.y.min(100)) / 100.0;
+        let opacity = u16::from(placement.opacity.min(100));
+        let adjusted = if opacity == 100 {
+            Arc::clone(rgba)
+        } else {
+            let mut pixels = rgba.as_ref().clone();
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel[3] = ((u16::from(pixel[3]) * opacity + 50) / 100) as u8;
+            }
+            Arc::new(pixels)
+        };
+        let image = Graphic::Image { width: *width, height: *height, rgba: adjusted };
+        image.draw(doc, [x, y, iw, ih])
     }
 
     /// Check the graphic and draw it into `area` (`[x, y, w, h]` in the appearance's space):
