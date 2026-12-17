@@ -906,6 +906,7 @@ impl PdfCraftApp {
             }
             "sign.digital" | "sign.certify" => {
                 let certify = id == "sign.certify";
+                if let Some(i) = active { self.views[i].session.sign.prepared = None; }
                 self.quick_tool = crate::QuickTool::SignArea { certify };
                 self.notify_tr("Drag to draw the area where the signature should appear.");
             }

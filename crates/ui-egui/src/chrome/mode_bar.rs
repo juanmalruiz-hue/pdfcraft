@@ -5,7 +5,9 @@ use std::borrow::Cow;
 use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::keymap::CommandRef;
 use craft::ui::bars::{Bar, BarKind};
-use craft::ui::buttons::{CommandSearch, IconButton};
+use craft::ui::buttons::{Button, CommandSearch, IconButton};
+use craft::ui::primitives::IconSpec;
+use crate::sign_ui::dialog::custom_label;
 use craft::ui::contract::{Bind, CollectionEvent, Pad, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::layout_components::Row;
 use craft::ui::menu::HelpEntry;
@@ -93,6 +95,16 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                         && let Some((mode, _)) = keys.last().and_then(|at| MODES.get(*at))
                     {
                         app.switch_mode(ui.ctx(), *mode, true);
+                    }
+                }
+                // The dedicated toolbar shortcut prepares the appearance first and draws it live.
+                if document_buttons {
+                    let allowed = pdfcraft_engine::commands::command("sign.digital").is_some_and(|spec| app.command_enabled(spec));
+                    if Button::new(custom_label("Sign document")).icon(IconSpec::svg(IconId::new("signature"))).enabled(allowed).show(ui).clicked() {
+                        app.start_prepared_signing(ui.ctx());
+                    }
+                    if Button::new(custom_label("Signature templates")).show(ui).clicked() {
+                        app.start_signature_templates();
                     }
                 }
             });

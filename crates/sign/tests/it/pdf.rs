@@ -3900,3 +3900,22 @@ fn the_catalogs_perms_do_not_change_under_no_changes() {
         );
     }
 }
+
+#[test]
+fn adaptive_appearance_signatures_validate_in_all_three_layouts() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()] };
+    for composition in 0..=2 {
+        let mut options = opts();
+        options.rect = Some(if composition == 2 { [20.0, 40.0, 110.0, 150.0] } else { [20.0, 100.0, 220.0, 150.0] });
+        options.text_layout = Some(pdfcraft_sign::graphic::TextLayout { composition, ..Default::default() });
+        options.graphic = Some(pdfcraft_sign::graphic::Graphic::Image { width: 2, height: 2, rgba: std::sync::Arc::new(vec![255; 16]) });
+        options.graphic_background = Some(pdfcraft_sign::graphic::BackgroundPlacement { x: 50, y: 50, size: 85, opacity: 35 });
+        let bytes = pdfcraft_sign::sign(&open(&fixture()), &id, &options).unwrap();
+        let doc = open(&bytes);
+        let listed = signatures(&doc, &bytes, &trust);
+        let signature = listed.iter().find(|s| s.signed).unwrap();
+        assert_eq!(signature.status, Status::Valid, "layout {composition}: {:?}", signature.details);
+        assert_eq!(signature.modification, Modification::None);
+    }
+}

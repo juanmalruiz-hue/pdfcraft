@@ -95,6 +95,8 @@ pub struct SignOptions {
     pub detail_font_max: Option<u8>,
     /// Detail text alignment: 0 left, 1 centre, 2 right.
     pub detail_alignment: u8,
+    /// Adaptive one- or two-block text composition. None preserves the legacy appearance.
+    pub text_layout: Option<crate::graphic::TextLayout>,
 }
 
 /// What an encrypted document's permissions (ISO 32000-2 §7.6.4.2, Table 22) allow when it was
@@ -512,7 +514,7 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
     let mut needs_unicode = false;
     if w > 1.0 && h > 1.0 {
         let shown = [
-            (a.name, "the signer's name", Some(name)),
+            (a.name || opts.text_layout.is_some_and(|l| l.composition != 0), "the signer's name", Some(name)),
             (a.distinguished_name, "the certificate's subject", Some(dn.as_str())),
             (a.reason, "the reason", opts.reason.as_deref()),
             (a.location, "the location", opts.location.as_deref()),
@@ -554,7 +556,8 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
     let wording = &opts.appearance_labels;
     if a.name {
         lines.push(if a.labels { wording.signed_by.clone() } else { String::new() });
-        lines.push(name.to_string());
+        let detail_name = opts.text_layout.map_or(name, |layout| crate::graphic::visible_name(name, layout.details_dni));
+        lines.push(detail_name.to_string());
     }
     if a.distinguished_name {
         lines.push(label(&wording.distinguished_name, &dn));
@@ -600,7 +603,24 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
         |s: &str, sz: f64, max_w: f64| -> Vec<String> { if needs_unicode { wrap_with(s, sz, max_w, inter_width) } else { wrap(s, sz, max_w) } };
     let encode_line =
         |l: &str| -> Vec<u8> { if let Some(m) = &metrics { literal(&m.encode(l).unwrap_or_else(|| win_ansi(l))) } else { literal(&win_ansi(l)) } };
-    if w > 1.0 && h > 1.0 {
+    if let Some(layout) = opts.text_layout {
+        let composed = crate::graphic::compose_appearance(w, h, layout, name, &lines, opts.graphic.is_some(), needs_unicode);
+        if let (Some(g), Some(area)) = (&opts.graphic, composed.graphic_area) {
+            let (ops, im) = match opts.graphic_background {
+                Some(placement) => g.draw_background(doc, area, placement)?,
+                None => g.draw(doc, area)?,
+            };
+            out.extend(ops.bytes());
+            image = im;
+        }
+        out.extend_from_slice(b"BT\n0 g\n");
+        for line in composed.lines {
+            out.extend(format!("/{font_tag} {} Tf 1 0 0 1 {} {} Tm ", fmt(line.size), fmt(line.x), fmt(line.baseline)).bytes());
+            out.extend(encode_line(&line.text));
+            out.extend_from_slice(b" Tj\n");
+        }
+        out.extend_from_slice(b"ET\n");
+    } else if w > 1.0 && h > 1.0 {
         let pad = (h * 0.06).clamp(1.0, 6.0);
         let custom = opts.graphic_background.is_some() && opts.graphic.is_some();
         let image_right = custom && opts.graphic_layout == 2 && !lines.is_empty();

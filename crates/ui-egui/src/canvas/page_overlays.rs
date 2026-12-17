@@ -25,18 +25,18 @@ use super::{DocView, PageSession, PageXform};
 use crate::link_ui::{LINK_TOOL_MARGIN, target_label};
 use crate::sign_ui::status_tone;
 
-/// Only problematic signatures need a visible mark on the page. Valid signatures still expose
-/// their status in the signature panel, document banner, and hover tooltip.
-fn page_signature_badge_visible(status: SignatureStatus) -> bool {
-    !matches!(status, SignatureStatus::Valid)
+/// The page is kept free of interface-only validation marks. All verdicts, including warnings,
+/// remain visible in the document banner, signature panel and hover tooltip.
+fn page_signature_badge_visible(_status: SignatureStatus) -> bool {
+    false
 }
 
 #[cfg(test)]
 #[test]
-fn page_signature_badge_hides_valid_and_keeps_warnings() {
+fn page_signature_badges_leave_page_clean() {
     assert!(!page_signature_badge_visible(SignatureStatus::Valid));
-    assert!(page_signature_badge_visible(SignatureStatus::Unknown));
-    assert!(page_signature_badge_visible(SignatureStatus::Invalid));
+    assert!(!page_signature_badge_visible(SignatureStatus::Unknown));
+    assert!(!page_signature_badge_visible(SignatureStatus::Invalid));
 }
 
 /// How long the flash around a jumped-to rectangle takes to fade out, in seconds.

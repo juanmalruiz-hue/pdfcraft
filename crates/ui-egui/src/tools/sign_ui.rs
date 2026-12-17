@@ -48,6 +48,8 @@ pub enum SignStep {
     Configure,
     /// Sign as "Name": appearance, password, Sign.
     SignAs,
+    /// Independent appearance-template manager; does not sign a document.
+    Templates,
 }
 
 /// The key algorithms of a new digital ID (Acrobat offers RSA; P-256 also works in browsers).
@@ -122,11 +124,19 @@ pub struct SignLayout {
     pub opacity: u8,
     pub font_size: u8,
     pub alignment: u8,
+    pub composition: u8,
+    pub split: u8,
+    pub primary_font_size: u8,
+    pub primary_alignment: u8,
+    pub primary_dni: bool,
+    pub details_dni: bool,
+    pub gap: u8,
 }
 
 impl Default for SignLayout {
     fn default() -> Self {
-        Self { mode: 1, x: 50, y: 50, size: 100, opacity: 100, font_size: 12, alignment: 0 }
+        Self { mode: 0, x: 50, y: 50, size: 100, opacity: 100, font_size: 12, alignment: 0,
+            composition: 0, split: 50, primary_font_size: 36, primary_alignment: 1, primary_dni: true, details_dni: true, gap: 2 }
     }
 }
 
@@ -134,9 +144,17 @@ impl SignLayout {
     pub(crate) fn placement(self) -> sign::graphic::BackgroundPlacement {
         sign::graphic::BackgroundPlacement { x: self.x.min(100), y: self.y.min(100), size: self.size.clamp(1, 100), opacity: self.opacity.min(100) }
     }
+    pub(crate) fn text_layout(self) -> sign::graphic::TextLayout {
+        let l = self.normalized();
+        sign::graphic::TextLayout { composition: l.composition, split: l.split, primary_font_max: l.primary_font_size,
+            primary_alignment: l.primary_alignment, primary_dni: l.primary_dni, details_dni: l.details_dni,
+            image_mode: l.mode, detail_font_max: l.font_size, detail_alignment: l.alignment, gap: l.gap }
+    }
     pub(crate) fn normalized(self) -> Self {
         Self { mode: self.mode.min(2), x: self.x.min(100), y: self.y.min(100), size: self.size.clamp(1, 100),
-            opacity: self.opacity.min(100), font_size: self.font_size.clamp(3, 36), alignment: self.alignment.min(2) }
+            opacity: self.opacity.min(100), font_size: self.font_size.clamp(3, 72), alignment: self.alignment.min(2),
+            composition: self.composition.min(2), split: self.split.clamp(15, 85), primary_font_size: self.primary_font_size.clamp(3, 72),
+            primary_alignment: self.primary_alignment.min(2), gap: self.gap.min(20), ..self }
     }
 }
 
@@ -163,11 +181,12 @@ pub struct SignAppearancePrefs {
     pub layout: SignLayout,
     pub visible: [bool; 6],
     pub presets: Vec<SignPreset>,
+    pub default_preset: Option<String>,
 }
 
 impl Default for SignAppearancePrefs {
     fn default() -> Self {
-        Self { layout: SignLayout::default(), visible: appearance_flags(&Appearance::default()), presets: Vec::new() }
+        Self { layout: SignLayout::default(), visible: appearance_flags(&Appearance::default()), presets: Vec::new(), default_preset: None }
     }
 }
 
@@ -192,6 +211,12 @@ pub struct SignDraft {
     pub presets: Vec<SignPreset>,
     pub preset_name: String,
     pub preset_index: usize,
+    pub default_preset: Option<String>,
+    /// Choose a certificate and appearance before drawing the signature rectangle.
+    pub preparing: bool,
+    /// Show only the final preview and confirmation after drawing.
+    pub confirm_placement: bool,
+    pub show_editor: bool,
     /// The image the dialog holds (remembered or chosen), so Image can be chosen again.
     pub image: Option<SignatureImage>,
     pub new_id: NewIdDraft,
@@ -220,10 +245,25 @@ impl SignDraft {
             presets: Vec::new(),
             preset_name: String::new(),
             preset_index: 0,
+            default_preset: None,
+            preparing: false,
+            confirm_placement: false,
+            show_editor: true,
             image: None,
             new_id: NewIdDraft::default(),
             error: None,
             confirm_remove: None,
+        }
+    }
+
+    pub(crate) fn load_preset(&mut self, i: usize) {
+        if let Some(p) = self.presets.get(i).cloned() {
+            self.preset_index = i;
+            self.graphic = p.graphic;
+            self.image = match &self.graphic { SignGraphic::Image(image) => Some(image.clone()), _ => None };
+            self.layout = p.layout.normalized();
+            self.appearance = appearance_from_flags(p.visible);
+            self.preset_name = p.name;
         }
     }
 }
@@ -249,6 +289,17 @@ pub struct SignView {
     pub drawn: Option<(usize, [f64; 4])>,
     /// An empty signature field was clicked (its name).
     pub field: Option<String>,
+    /// A template and certificate selected before drawing; never contains a signing password.
+    pub prepared: Option<PreparedSign>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedSign {
+    pub draft: SignDraft,
+    pub certificate_path: String,
+    pub name: String,
+    pub date: String,
+    pub image_hash: u64,
 }
 
 /// Where new digital IDs are saved: next to the recovery folder (`…/PdfCraft/Digital IDs`, or
@@ -349,10 +400,7 @@ impl PdfCraftApp {
         };
         draft.layout = self.sign_appearance.layout.normalized();
         draft.appearance = appearance_from_flags(self.sign_appearance.visible);
-        draft.presets = self.sign_appearance.presets.iter().take(8).cloned().collect();
-        if let SignGraphic::Image(image) = &self.sign_graphic {
-            draft.image = Some(image.clone());
-        }
+        self.load_appearance(&mut draft);
         self.sign_draft = Some(draft);
         // A dynamic form's preSign scripts run now, as signing the field begins, so what they
         // change and say shows before the signer confirms (DA 31's date the signature and lock the
@@ -362,6 +410,72 @@ impl PdfCraftApp {
         {
             self.run_presign(ctx, doc, f);
         }
+    }
+
+    fn load_appearance(&self, draft: &mut SignDraft) {
+        draft.layout = self.sign_appearance.layout.normalized();
+        draft.appearance = appearance_from_flags(self.sign_appearance.visible);
+        draft.presets = self.sign_appearance.presets.iter().take(8).cloned().collect();
+        draft.default_preset = self.sign_appearance.default_preset.clone();
+        if let SignGraphic::Image(image) = &draft.graphic { draft.image = Some(image.clone()); }
+        if let Some(i) = draft.default_preset.as_ref().and_then(|n| draft.presets.iter().position(|p| &p.name == n))
+            .or_else(|| draft.presets.iter().position(|p| p.layout == draft.layout && p.graphic == draft.graphic && p.visible == appearance_flags(&draft.appearance)))
+            .or_else(|| (!draft.presets.is_empty()).then_some(0)) {
+            draft.load_preset(i);
+        }
+        if matches!(draft.graphic, SignGraphic::FillSign) && self.signature.is_none() {
+            draft.graphic = SignGraphic::Name;
+        }
+    }
+
+    /// The toolbar's direct signing flow: select the certificate and template before placement.
+    pub(crate) fn start_prepared_signing(&mut self, ctx: &egui::Context) {
+        let Some(spec) = pdfcraft_engine::commands::command("sign.digital") else { return };
+        if !self.command_enabled(spec) {
+            self.notify_tr("Open a document first");
+            return;
+        }
+        self.start_signing(ctx, 0, None, None, None);
+        if let Some(d) = self.sign_draft.as_mut() {
+            d.preparing = true;
+            d.show_editor = d.presets.is_empty();
+        }
+    }
+
+    /// Edit local templates without a PDF or a signing password.
+    pub(crate) fn start_signature_templates(&mut self) {
+        self.refresh_os_key_store_ids();
+        let mut d = SignDraft::new(0, None, None, None, &self.digital_ids);
+        d.step = SignStep::Templates;
+        d.graphic = self.sign_graphic.clone();
+        self.load_appearance(&mut d);
+        d.show_editor = true;
+        self.sign_draft = Some(d);
+    }
+
+    pub(crate) fn begin_signature_placement(&mut self) {
+        let Some((index, _)) = self.active_ids() else { return };
+        let Some(mut draft) = self.sign_draft.take() else { return };
+        let Some(entry) = draft.selected.and_then(|i| self.digital_ids.get(i)).filter(|e| e.unusable.is_none()) else {
+            self.sign_draft = Some(draft);
+            return;
+        };
+        zeroize::Zeroize::zeroize(&mut draft.password);
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        if let SignGraphic::Image(image) = &draft.graphic {
+            image.width().hash(&mut hasher);
+            image.height().hash(&mut hasher);
+            image.rgba().hash(&mut hasher);
+        }
+        let prepared = PreparedSign {
+            draft, certificate_path: entry.path.clone(), name: entry.name.clone(), image_hash: hasher.finish(),
+            date: sign::pdf::display_date(&self.session.signing_date()),
+        };
+        self.views[index].session.sign.prepared = Some(prepared);
+        self.views[index].organize = false;
+        self.quick_tool = crate::QuickTool::SignArea { certify: false };
+        self.notify_tr("Drag to draw the area where the signature should appear.");
     }
 
     /// Run signature field `field`'s preSign scripts in document `doc` and keep the step pending.
@@ -578,6 +692,7 @@ impl PdfCraftApp {
             graphic_layout: layout.mode,
             detail_font_max: custom_image.then_some(layout.font_size),
             detail_alignment: if custom_image { layout.alignment } else { 0 },
+            text_layout: (!matches!(choice, SignGraphic::FillSign)).then_some(layout.text_layout()),
             ..SignOptions::default()
         };
         // Signing saves, as in Acrobat: choose where (a cancelled save cancels signing). The
@@ -1035,11 +1150,12 @@ mod tests {
 
     #[test]
     fn custom_signature_templates_round_trip_without_signing_credentials() {
-        let layout = SignLayout { mode: 0, x: 25, y: 80, size: 60, opacity: 35, font_size: 16, alignment: 1 };
+        let layout = SignLayout { mode: 0, x: 25, y: 80, size: 60, opacity: 35, font_size: 16, alignment: 1, composition: 2, primary_dni: false, ..SignLayout::default() };
         let prefs = SignAppearancePrefs {
             layout,
             visible: [true, true, false, false, false, true],
             presets: vec![SignPreset { name: "Example".into(), graphic: SignGraphic::Name, layout, visible: [true, false, false, false, false, true] }],
+            default_preset: Some("Example".into()),
         };
         let json = serde_json::to_string(&prefs).unwrap();
         let read: SignAppearancePrefs = serde_json::from_str(&json).unwrap();
@@ -1048,6 +1164,10 @@ mod tests {
         assert!(!appearance_from_flags(read.presets[0].visible).date);
         assert!(!json.contains("password"));
         assert!(!json.contains("private_key"));
+        let old: SignAppearancePrefs = serde_json::from_str(r#"{"layout":{"mode":1,"x":30,"y":70,"size":95,"opacity":45,"font_size":18,"alignment":2},"visible":[true,true,false,false,false,true],"presets":[]}"#).unwrap();
+        assert_eq!(old.layout.composition, 0);
+        assert_eq!(old.layout.opacity, 45);
+        assert_eq!(old.default_preset, None);
     }
 
     /// The preview's details are the stamp's: the label above the name, then each detail after

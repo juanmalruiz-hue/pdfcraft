@@ -46,6 +46,152 @@ impl BackgroundPlacement {
     }
 }
 
+
+/// Layout of text blocks in a visible signature. Coordinates are PDF points, with y up.
+/// Kept in the signing crate so the preview and the signed appearance use identical wrapping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextLayout {
+    /// 0: details only, 1: identity left / details right, 2: identity above details.
+    pub composition: u8,
+    /// Share of the available width or height assigned to the identity.
+    pub split: u8,
+    pub primary_font_max: u8,
+    pub primary_alignment: u8,
+    pub primary_dni: bool,
+    pub details_dni: bool,
+    /// 0: background, 1: graphic at left, 2: graphic at right.
+    pub image_mode: u8,
+    pub detail_font_max: u8,
+    pub detail_alignment: u8,
+    pub gap: u8,
+}
+
+impl Default for TextLayout {
+    fn default() -> Self {
+        Self { composition: 0, split: 50, primary_font_max: 36, primary_alignment: 1,
+            primary_dni: true, details_dni: true, image_mode: 0, detail_font_max: 12, detail_alignment: 0, gap: 2 }
+    }
+}
+
+/// Remove only an explicit DNI suffix as displayed by Spanish certificate subjects.
+/// The certificate itself and the cryptographic signer identity are never changed.
+pub fn visible_name(name: &str, with_dni: bool) -> &str {
+    if !with_dni {
+        if let Some((base, suffix)) = name.rsplit_once(" - DNI ") {
+            if !base.is_empty() && !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ') {
+                return base.trim_end();
+            }
+        }
+    }
+    name
+}
+
+#[derive(Clone, Debug)]
+pub struct TextLine {
+    pub text: String,
+    pub x: f64,
+    pub baseline: f64,
+    pub size: f64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ComposedAppearance {
+    pub graphic_area: Option<[f64; 4]>,
+    pub lines: Vec<TextLine>,
+}
+
+/// Fit a block in [x, y, width, height], increasing the text to its configured maximum
+/// where possible and wrapping and shrinking it as the available rectangle changes.
+fn fit_text(lines: &[String], area: [f64; 4], maximum: u8, alignment: u8, unicode: bool) -> Vec<TextLine> {
+    use pdfcraft_fonts::{helvetica_width, inter_width, wrap, wrap_with};
+    let [x, y, w, h] = area;
+    if lines.is_empty() || w <= 0.1 || h <= 0.1 { return Vec::new(); }
+    let measure = |s: &str, size: f64| if unicode { inter_width(s, size) } else { helvetica_width(s, size) };
+    let wrapped = |size| -> Vec<String> { lines.iter().flat_map(|l| {
+        if unicode { wrap_with(l, size, w, inter_width) } else { wrap(l, size, w) }
+    }).collect() };
+    let fits = |size: f64, all: &[String]| all.len() as f64 * size * 1.15 <= h + 1e-6
+        && all.iter().all(|l| measure(l, size) <= w + 1e-6);
+    let mut lo = 0.0;
+    let mut hi = f64::from(maximum.clamp(1, 72)).min(h / 1.15);
+    for _ in 0..22 {
+        let mid = (lo + hi) / 2.0;
+        if fits(mid, &wrapped(mid)) { lo = mid; } else { hi = mid; }
+    }
+    // Floor only to the precision the PDF writer supports, so rounding cannot cause clipping.
+    let size = (lo * 100.0).floor() / 100.0;
+    if size < 0.1 { return Vec::new(); }
+    let all = wrapped(size);
+    let top = y + h;
+    all.into_iter().enumerate().map(|(i, text)| {
+        let spare = (w - measure(&text, size)).max(0.0);
+        TextLine { text, x: x + spare * f64::from(alignment.min(2)) / 2.0,
+            baseline: top - size * 0.9 - i as f64 * size * 1.15, size }
+    }).collect()
+}
+
+pub fn compose_appearance(w: f64, h: f64, options: TextLayout, name: &str, details: &[String],
+                          graphic: bool, unicode: bool) -> ComposedAppearance {
+    if !w.is_finite() || !h.is_finite() || w <= 1.0 || h <= 1.0 { return ComposedAppearance::default(); }
+    let pad = (w.min(h) * 0.04).clamp(0.25, 4.0);
+    let mut text = [pad, pad, (w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0)];
+    let gap = f64::from(options.gap.min(20)).min(text[2].min(text[3]) / 4.0);
+    let mut out = ComposedAppearance::default();
+    if graphic {
+        if options.image_mode == 0 || (details.is_empty() && options.composition == 0) {
+            out.graphic_area = Some(text);
+        } else {
+            let width = ((text[2] - gap) * 0.35).max(0.0);
+            let area = [if options.image_mode == 1 { text[0] } else { text[0] + text[2] - width }, text[1], width, text[3]];
+            out.graphic_area = Some(area);
+            if options.image_mode == 1 { text[0] += width + gap; }
+            text[2] = (text[2] - width - gap).max(0.0);
+        }
+    }
+    if options.composition != 0 && !name.is_empty() {
+        let share = f64::from(options.split.clamp(15, 85)) / 100.0;
+        let [x, y, width, height] = text;
+        let a = if options.composition == 1 {
+            let primary = ((width - gap) * share).max(0.0);
+            text = [x + primary + gap, y, (width - primary - gap).max(0.0), height];
+            [x, y, primary, height]
+        } else {
+            let primary = ((height - gap) * share).max(0.0);
+            text = [x, y, width, (height - primary - gap).max(0.0)];
+            [x, y + height - primary, width, primary]
+        };
+        let principal = vec![visible_name(name, options.primary_dni).to_string()];
+        out.lines.extend(fit_text(&principal, a, options.primary_font_max, options.primary_alignment, unicode));
+    }
+    out.lines.extend(fit_text(details, text, options.detail_font_max, options.detail_alignment, unicode));
+    out
+}
+
+#[cfg(test)]
+mod custom_layout_tests {
+    use super::*;
+    #[test]
+    fn custom_layout_adapts_three_arrangements_to_rectangles() {
+        let name = "MALDONADO RUIZ JUAN - DNI 12345678X";
+        let details = vec!["Firmado digitalmente por".into(), name.into(), "Fecha: 2026.12.17".into()];
+        let wider = compose_appearance(280.0, 60.0, TextLayout { detail_font_max: 30, ..TextLayout::default() }, name, &details, true, false);
+        let narrower = compose_appearance(100.0, 60.0, TextLayout { detail_font_max: 30, ..TextLayout::default() }, name, &details, true, false);
+        assert!(wider.lines[0].size >= narrower.lines[0].size);
+        for mode in 0..=2 {
+            for (w, h) in [(240.0, 50.0), (90.0, 100.0), (125.0, 45.0)] {
+                let composed = compose_appearance(w, h, TextLayout { composition: mode, primary_dni: false, ..TextLayout::default() }, name, &details, true, false);
+                assert!(composed.graphic_area.is_some() && !composed.lines.is_empty());
+                for l in composed.lines {
+                    assert!(l.x >= 0.0 && l.baseline >= 0.0 && l.baseline <= h);
+                    assert!(l.x + pdfcraft_fonts::helvetica_width(&l.text, l.size) <= w + 0.02);
+                }
+            }
+        }
+        assert_eq!(visible_name(name, false), "MALDONADO RUIZ JUAN");
+        assert_eq!(visible_name(name, true), name);
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Graphic {
     /// Drawn strokes, y up, in units where the drawing pad is 1 wide (as Fill & Sign saves them).

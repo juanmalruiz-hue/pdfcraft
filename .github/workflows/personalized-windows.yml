@@ -73,7 +73,7 @@ jobs:
       - name: Signature page badge visibility test
         shell: pwsh
         run: |
-          cargo test --release --locked --target x86_64-pc-windows-msvc -p pdfcraft-ui-egui --lib page_signature_badge_hides_valid_and_keeps_warnings
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p pdfcraft-ui-egui --lib page_signature_badges_leave_page_clean
           if ($LASTEXITCODE -ne 0) { throw 'Signature page badge test failed' }
       - name: Build Windows desktop app and CLI
         shell: pwsh

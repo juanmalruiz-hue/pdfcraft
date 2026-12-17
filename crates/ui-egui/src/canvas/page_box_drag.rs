@@ -60,6 +60,8 @@ impl PageBoxDrag {
         self.active.is_some()
     }
 
+    pub(crate) fn current_page(&self) -> Option<usize> { self.active.as_ref().map(|a| a.page) }
+
     /// The page's rectangle and the dragged rectangle, while dragging.
     pub(crate) fn current(&self) -> Option<(Rect, Rect)> {
         self.active.as_ref().map(|a| (a.bounds, Rect::from_two_pos(a.start, a.end)))

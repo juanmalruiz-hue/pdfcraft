@@ -864,8 +864,22 @@ fn finish_sign_requests(
     if let (Some((page, rect)), QuickTool::SignArea { certify }) = (drawn, tool) {
         tool = QuickTool::Select;
         app.quick_tool = tool;
-        app.start_signing(ctx, page, Some(rect), None, certify.then_some(2));
+        if let Some(prepared) = app.views[index].session.sign.prepared.take() {
+            let mut draft = prepared.draft;
+            draft.selected = app.digital_ids.iter().position(|e| e.path == prepared.certificate_path && e.unusable.is_none());
+            draft.page = page;
+            draft.rect = Some(rect);
+            draft.certify = certify.then_some(2);
+            draft.preparing = false;
+            draft.confirm_placement = true;
+            draft.show_editor = false;
+            draft.step = if draft.selected.is_some() { crate::sign_ui::SignStep::SignAs } else { crate::sign_ui::SignStep::Choose };
+            app.sign_draft = Some(draft);
+        } else {
+            app.start_signing(ctx, page, Some(rect), None, certify.then_some(2));
+        }
     }
+    if !matches!(tool, QuickTool::SignArea { .. }) { app.views[index].session.sign.prepared = None; }
     if let Some(field) = app.views[index].session.sign.field.take() {
         let signed = app.session.get(app.views[index].id).is_some_and(|d| d.signatures.iter().any(|s| s.field == field && s.signed));
         if signed {
