@@ -16,7 +16,7 @@ use craft::ui::contract::{Access, Animate as _, Common, Component, Cx, MeasureCx
 use craft::ui::primitives::{Draw, IconSpec, PaintShape, StrokeWidth, TextRun};
 use craft::ui::style::{ComponentStyle, DataColor, Metrics, StyleColor, StyleCx, TypeRole};
 use egui::{Color32, CornerRadius, Rect, Response, Vec2, pos2};
-use pdfcraft_engine::{Document, FormFieldKind, LinkItem};
+use pdfcraft_engine::{Document, FormFieldKind, LinkItem, SignatureStatus};
 use pdfcraft_render::{DocInfo, Link, LinkTarget};
 
 use super::area::{MARK_ICON_SHARE, SignTab, mark_anchor, sign_tab_on_page, sign_tabs, signature_badges, verdict_mark_rect};
@@ -24,6 +24,20 @@ use super::page_parts::{Owner, PageLayer, PagePart, PagePress};
 use super::{DocView, PageSession, PageXform};
 use crate::link_ui::{LINK_TOOL_MARGIN, target_label};
 use crate::sign_ui::status_tone;
+
+/// Only problematic signatures need a visible mark on the page. Valid signatures still expose
+/// their status in the signature panel, document banner, and hover tooltip.
+fn page_signature_badge_visible(status: SignatureStatus) -> bool {
+    !matches!(status, SignatureStatus::Valid)
+}
+
+#[cfg(test)]
+#[test]
+fn page_signature_badge_hides_valid_and_keeps_warnings() {
+    assert!(!page_signature_badge_visible(SignatureStatus::Valid));
+    assert!(page_signature_badge_visible(SignatureStatus::Unknown));
+    assert!(page_signature_badge_visible(SignatureStatus::Invalid));
+}
 
 /// How long the flash around a jumped-to rectangle takes to fade out, in seconds.
 const FLASH_SECONDS: f64 = 1.6;
@@ -650,11 +664,14 @@ impl PageOverlays<'_> {
         cx.wake_at(started + FLASH_SECONDS);
     }
 
-    /// The validation badges: an outline round each signed signature widget and, where there is room, the
-    /// verdict's mark in its corner. The verdict's tip is the field part's (`forms_ui::field_parts`).
+    /// Paint only warning and invalid verdict marks on the page. The panel and hover tips
+    /// remain available for all verdicts, including valid signatures.
     fn paint_badges(&self, draw: &Draw<'_>, style: &PageOverlaysStyle) {
         let info = &self.doc.info;
         for badge in signature_badges(&self.doc.signatures, self.page) {
+            if !page_signature_badge_visible(badge.status) {
+                continue;
+            }
             let [x0, y0, x1, y1] = badge.rect;
             let rect = self.xf.user_rect(info, self.page, [x0 as f32, y0 as f32, x1 as f32, y1 as f32]);
             // Stroking a rectangle the screen cannot place would put NaN into the mesh.
@@ -663,8 +680,8 @@ impl PageOverlays<'_> {
             }
             let (icon, tone) = status_tone(badge.status);
             let Some(color) = style.tone(tone) else { continue };
-            // No decorative outline around an already signed field. The independent status
-            // mark and the signature panel still report valid, unknown and invalid signatures.
+            // No decorative outline around an already signed field. Unknown and invalid
+            // verdicts retain their independent visual warning.
             if let Some(mark) = verdict_mark_rect(rect, self.xf.rect, mark_anchor(&self.xf, info, self.page, badge.rect)) {
                 let side = mark.width() * MARK_ICON_SHARE;
                 draw.icon(Rect::from_center_size(mark.center(), Vec2::splat(side)), &IconSpec::svg(icon).color(color));

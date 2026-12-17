@@ -70,6 +70,11 @@ jobs:
         run: |
           cargo test --release --locked --target x86_64-pc-windows-msvc -p pdfcraft-ui-egui --lib custom_signature_templates_round_trip_without_signing_credentials
           if ($LASTEXITCODE -ne 0) { throw 'Appearance test failed' }
+      - name: Signature page badge visibility test
+        shell: pwsh
+        run: |
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p pdfcraft-ui-egui --lib page_signature_badge_hides_valid_and_keeps_warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Signature page badge test failed' }
       - name: Build Windows desktop app and CLI
         shell: pwsh
         run: |
