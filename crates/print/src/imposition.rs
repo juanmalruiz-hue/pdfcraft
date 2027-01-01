@@ -403,6 +403,34 @@ pub fn impose(src: &Document, settings: &Settings) -> Result<Vec<u8>, PrintError
     let pages = source_pages(src);
     let sizes: Vec<(f64, f64)> = pages.iter().map(|p| p.display_size(src)).collect();
     let sheets = layout(&sizes, settings)?;
+    impose_sheets(src, &pages, &sheets, settings.content)
+}
+
+/// A virtual print, one sheet per displayed page at exactly 100%, without printer paper limits.
+/// The physical CropBox (including UserUnit and intrinsic rotation) is the sheet size.
+pub fn impose_original_size(src: &Document, content: Content) -> Result<Vec<u8>, PrintError> {
+    let pages = source_pages(src);
+    if pages.is_empty() {
+        return Err(PrintError::NoPages);
+    }
+    let mut sheets = Vec::with_capacity(pages.len());
+    for (page, source) in pages.iter().enumerate() {
+        let (w, h) = source.display_size(src);
+        if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+            return Err(PrintError::Invalid("invalid original page size".into()));
+        }
+        sheets.push(Sheet {
+            size: (w, h),
+            placed: vec![crate::Placement { page, matrix: Matrix::IDENTITY, clip: [0.0, 0.0, w, h] }],
+            ..Sheet::default()
+        });
+    }
+    impose_sheets(src, &pages, &sheets, content)
+}
+
+fn impose_sheets(
+    src: &Document, pages: &[pdfcraft_model::Page], sheets: &[Sheet], content: Content,
+) -> Result<Vec<u8>, PrintError> {
     let mut doc = src.clone();
     // One form per source page used (a page may appear on several sheets: posters).
     let mut forms: std::collections::HashMap<usize, ObjRef> = std::collections::HashMap::new();
@@ -410,14 +438,14 @@ pub fn impose(src: &Document, settings: &Settings) -> Result<Vec<u8>, PrintError
     let views: Vec<[f64; 6]> = pages.iter().map(|p| p.view_matrix(src)).collect();
     let pages_root = doc.add(Object::Null);
     let mut kids = Vec::new();
-    for sheet in &sheets {
+    for sheet in sheets {
         let mut c = String::new();
         let mut xo = Dict::new();
         for (i, pl) in sheet.placed.iter().enumerate() {
             let form = match forms.get(&pl.page) {
                 Some(f) => *f,
                 None => {
-                    let f = page_form(&mut doc, &pages, pl.page, settings.content, &mut promoted)?;
+                    let f = page_form(&mut doc, pages, pl.page, content, &mut promoted)?;
                     forms.insert(pl.page, f);
                     f
                 }

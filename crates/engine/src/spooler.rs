@@ -143,7 +143,7 @@ pub fn flattened(bytes: Arc<Vec<u8>>, dpi: f64) -> Option<Vec<u8>> {
         let mut done = 0usize;
         for i in transparent {
             let Some(page) = pages.get(i) else { continue };
-            let Some(picture) = sheet_picture(&doc, &mut renderer, page, i, dpi, &mut budget) else { continue };
+            let Some(picture) = sheet_picture(&doc, &mut renderer, page, i, dpi, &mut budget, false) else { continue };
             let mut xobjects = Dict::new();
             for (name, image) in picture.tiles {
                 xobjects.set(name, Object::Ref(doc.add(Object::Stream(image))));
@@ -165,6 +165,121 @@ pub fn flattened(bytes: Arc<Vec<u8>>, dpi: f64) -> Option<Vec<u8>> {
     })
     .ok()
     .flatten()
+}
+
+/// A strict grayscale virtual print. Prefer the existing vector conversion; if the
+/// resulting drawing uses a colour feature it cannot prove grey, render the original print
+/// copy in grey tiles instead. Never silently return coloured or partially rendered pages.
+pub fn quick_grayscale(bytes: Vec<u8>) -> Result<(Vec<u8>, bool), String> {
+    let source = Arc::new(bytes);
+    if let Some(converted) = greyed(source.clone()) {
+        let candidate = converted.map_or_else(|| source.clone(), Arc::new);
+        if guard(|| simple_gray_pdf(&candidate)).unwrap_or(false) {
+            return Ok((Arc::try_unwrap(candidate).unwrap_or_else(|b| (*b).clone()), false));
+        }
+    }
+    raster_gray_print(source).map(|bytes| (bytes, true))
+}
+
+/// Conservative check of the native converter's output: only device-grey painting,
+/// ordinary fonts and plain grey images. Patterns, shadings, custom colour spaces,
+/// transparency, Type3 fonts and unknown operators go through the renderer instead.
+fn simple_gray_pdf(bytes: &Arc<Vec<u8>>) -> bool {
+    let Ok(doc) = pdfcraft_cos::Document::open(bytes.clone()) else { return false };
+    let mut budget = pdfcraft_cos::DecodeBudget::page();
+    for (_, object) in doc.scan_objects_checked() {
+        let Ok(object) = object else { return false };
+        if !simple_gray_object(&object, 0) {
+            return false;
+        }
+        if let Object::Stream(stream) = &*object
+            && stream.dict.name(b"Subtype") == Some(b"Form")
+        {
+            if !budget.decode(stream).is_ok_and(|data| gray_operators(&data)) {
+                return false;
+            }
+        }
+    }
+    let pages = pdfcraft_model::pages(&doc);
+    !pages.is_empty() && pages.iter().all(|page| {
+        let Some(contents) = page.dict.get(b"Contents") else { return true };
+        let mut budget = pdfcraft_cos::DecodeBudget::page();
+        budget.decode_contents(&doc, contents).into_iter().all(|data| data.is_ok_and(|d| gray_operators(&d)))
+    })
+}
+
+fn simple_gray_object(object: &Object, depth: usize) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    match object {
+        Object::Array(items) => items.iter().all(|item| simple_gray_object(item, depth + 1)),
+        Object::Dict(dict) => simple_gray_dict(dict, depth),
+        Object::Stream(stream) => simple_gray_dict(&stream.dict, depth),
+        _ => true,
+    }
+}
+
+fn simple_gray_dict(dict: &Dict, depth: usize) -> bool {
+    if dict.name(b"Subtype") == Some(b"Type3")
+        || [b"Shading".as_slice(), b"Pattern", b"ExtGState", b"Group", b"SMask", b"Mask", b"DefaultGray", b"DefaultRGB", b"DefaultCMYK"]
+            .iter().any(|key| dict.contains(key))
+    {
+        return false;
+    }
+    if dict.contains(b"ColorSpace") && dict.name(b"ColorSpace") != Some(b"DeviceGray") {
+        return false;
+    }
+    if dict.name(b"Subtype") == Some(b"Image")
+        && dict.name(b"ColorSpace") != Some(b"DeviceGray")
+    {
+        return false;
+    }
+    dict.iter().all(|(_, value)| simple_gray_object(value, depth + 1))
+}
+
+fn gray_operators(data: &[u8]) -> bool {
+    // Whitelist the standard geometry, text, marked content and device-gray operators.
+    // In particular, inline images and colour/pattern/shading selectors aren't allowed.
+    let mut ops = pdfcraft_content::ops(data);
+    let gray = ops.by_ref().all(|op| matches!(op.op.as_slice(),
+        b"q" | b"Q" | b"cm" | b"w" | b"J" | b"j" | b"M" | b"d" | b"ri" | b"i"
+        | b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" | b"S" | b"s" | b"f" | b"F"
+        | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n" | b"W" | b"W*" | b"BT" | b"ET"
+        | b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Tf" | b"Tr" | b"Ts" | b"Td" | b"TD" | b"Tm"
+        | b"T*" | b"Tj" | b"TJ" | b"'" | b"\"" | b"g" | b"G" | b"Do"
+        | b"MP" | b"DP" | b"BMC" | b"BDC" | b"EMC" | b"BX" | b"EX"));
+    gray && ops.skipped() == 0 && ops.ambiguous_images() == 0
+}
+
+fn raster_gray_print(bytes: Arc<Vec<u8>>) -> Result<Vec<u8>, String> {
+    guard(|| {
+        let mut doc = pdfcraft_cos::Document::open(bytes.clone()).map_err(|e| e.to_string())?;
+        let pages = pdfcraft_model::pages(&doc);
+        let mut renderer = PageRenderer::new(bytes, RenderConfig { for_print: true, ..RenderConfig::default() });
+        if pages.is_empty() || renderer.page_count() != pages.len() {
+            return Err("Cannot render every page of the print copy.".into());
+        }
+        let mut budget = MAX_FLATTENED_BYTES;
+        for (i, page) in pages.iter().enumerate() {
+            let picture = sheet_picture(&doc, &mut renderer, page, i, FLATTEN_DPI, &mut budget, true)
+                .ok_or_else(|| format!("Cannot convert page {} to grayscale within the rendering limits.", i + 1))?;
+            let mut xobjects = Dict::new();
+            for (name, image) in picture.tiles {
+                xobjects.set(name, Object::Ref(doc.add(Object::Stream(image))));
+            }
+            let mut resources = Dict::new();
+            resources.set("XObject", Object::Dict(xobjects));
+            let contents = doc.add(Object::Stream(Stream::flate(Dict::new(), &picture.content)));
+            doc.update_dict(page.obj, |d| {
+                d.set("Contents", Object::Ref(contents));
+                d.set("Resources", Object::Dict(resources));
+                d.remove(b"Annots");
+                d.remove(b"Group");
+            }).map_err(|e| e.to_string())?;
+        }
+        write_full(&doc, &SaveOptions::default()).map_err(|e| e.to_string())
+    })?
 }
 
 /// A page drawn as tiles: the content that draws them, and each tile's resource name and image.
@@ -191,6 +306,7 @@ fn sheet_picture(
     index: usize,
     dpi: f64,
     budget: &mut usize,
+    grayscale: bool,
 ) -> Option<Picture> {
     // The renderer draws the page as displayed (crop box, `/UserUnit`, `/Rotate`), y down; the
     // view matrix takes that display space (y up) back to the page's user space.
@@ -214,16 +330,20 @@ fn sheet_picture(
                 return None;
             }
             let mut rgba = r.rgba.to_vec();
-            crate::print_raster::over_white(&mut rgba, false);
-            let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+            crate::print_raster::over_white(&mut rgba, grayscale);
+            let samples: Vec<u8> = if grayscale {
+                rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect()
+            } else {
+                rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect()
+            };
             let mut image = Dict::new();
             image.set("Type", Object::name("XObject"));
             image.set("Subtype", Object::name("Image"));
             image.set("Width", Object::Int(i64::from(tw)));
             image.set("Height", Object::Int(i64::from(th)));
-            image.set("ColorSpace", Object::name("DeviceRGB"));
+            image.set("ColorSpace", Object::name(if grayscale { "DeviceGray" } else { "DeviceRGB" }));
             image.set("BitsPerComponent", Object::Int(8));
-            let image = Stream::flate(image, &rgb);
+            let image = Stream::flate(image, &samples);
             used = used.saturating_add(image.raw.len());
             if used > *budget {
                 return None;

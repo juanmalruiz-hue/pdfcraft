@@ -262,6 +262,28 @@ impl Session {
     /// marks can't go with a print as pictures (Print as image, app-managed colour, or a document
     /// that allows only low-resolution printing).
     pub fn print_pdf_marked(&self, id: DocId, settings: &print::Settings, marks: Option<&crate::PrinterMarks>) -> Result<Vec<u8>, EditError> {
+        self.print_pdf_impl(id, settings, marks, false)
+    }
+
+    /// Virtual PDF print at each source page's displayed physical size. This requires
+    /// high-quality print permission; no protected low-resolution content is extracted.
+    pub fn print_original_size(&self, id: DocId) -> Result<Vec<u8>, EditError> {
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        if !doc.allows_printing() || doc.permissions().is_some_and(|p| !p.print_high_quality()) {
+            return Err(EditError::NotPermitted("high-quality printing"));
+        }
+        let settings = print::Settings {
+            pages: (0..doc.info.pages.len()).collect(),
+            paper: (612.0, 792.0),
+            orientation: print::Orientation::Auto,
+            layout: print::Layout::Size(print::SizeMode::Actual),
+            content: print::Content::DocumentAndMarkups,
+            crops: Vec::new(), raster: None, area: None,
+        };
+        self.print_pdf_impl(id, &settings, None, true)
+    }
+
+    fn print_pdf_impl(&self, id: DocId, settings: &print::Settings, marks: Option<&crate::PrinterMarks>, original_size: bool) -> Result<Vec<u8>, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         if !doc.allows_printing() {
             return Err(EditError::NotPermitted("printing"));
@@ -338,7 +360,11 @@ impl Session {
             pages.dedup();
             pdfcraft_edit::add_printer_marks(&mut cos, &pages, marks, true)?;
         }
-        pdfcraft_print::impose(&cos, settings).map_err(|e| EditError::Print(e.to_string()))
+        if original_size {
+            pdfcraft_print::impose_original_size(&cos, settings.content)
+        } else {
+            pdfcraft_print::impose(&cos, settings)
+        }.map_err(|e| EditError::Print(e.to_string()))
     }
 
     /// For each page, whether its text mostly runs bottom-to-top ([`pdfcraft_print::text_reads_up`]);

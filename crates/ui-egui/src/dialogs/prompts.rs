@@ -25,6 +25,8 @@ pub(crate) struct OpenPrompts {
     pub(crate) lock_signatures: Option<DialogId>,
     /// The confirmation question before deleting pages.
     pub(crate) delete_pages: Option<DialogId>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) quick_pdf: Option<(DialogId, DocId, u64, bool)>,
 }
 
 /// `name` cut to at most `max` characters by replacing its middle with "…", keeping the start and
@@ -227,6 +229,18 @@ impl PdfCraftApp {
                 self.dialogs.cancel_by_id(ctx, dialog);
                 self.prompts.delete_pages = None;
                 self.delete_pages_draft = None;
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((dialog, id, revision, gray)) = self.prompts.quick_pdf {
+            if let Some(go) = proceeded(self.dialogs.take_by_id::<StandardPrompt>(dialog)) {
+                self.prompts.quick_pdf = None;
+                if go {
+                    self.finish_quick_pdf(id, revision, gray);
+                }
+            } else if self.session.get(id).is_none() {
+                self.dialogs.cancel_by_id(ctx, dialog);
+                self.prompts.quick_pdf = None;
             }
         }
         if self.pending_link.is_some() && self.prompts.link.is_none() {

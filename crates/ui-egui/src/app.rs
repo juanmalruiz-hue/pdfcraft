@@ -36,6 +36,8 @@ mod links;
 mod metal_fullscreen;
 pub(crate) mod picks;
 mod prefs;
+#[cfg(not(target_arch = "wasm32"))]
+mod quick_pdf;
 // Reloading a document whose file changed on disk; the web watches no files.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod reload;

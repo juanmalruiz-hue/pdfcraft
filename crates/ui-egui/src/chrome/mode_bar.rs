@@ -76,6 +76,16 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     IconButton::command(IconId::new("info"), "file.properties").show(ui);
                     IconButton::command(IconId::new("save"), "file.save").show(ui);
                     IconButton::command(IconId::new("printer"), "print.dialog").show(ui);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let enabled = app.active_ids().is_some() && app.prompts.quick_pdf.is_none();
+                        if Button::new("PDF COLOR").enabled(enabled).show(ui).clicked() {
+                            app.start_quick_pdf(false);
+                        }
+                        if Button::new("PDF B/N").enabled(enabled).show(ui).clicked() {
+                            app.start_quick_pdf(true);
+                        }
+                    }
                 }
             })
             .show(ui, |ui, _| {

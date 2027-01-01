@@ -48,6 +48,8 @@ mod page_filter;
 mod pictures;
 pub mod print_raster;
 pub mod printcheck;
+#[cfg(test)]
+mod quick_pdf_tests;
 mod protection;
 mod rename;
 mod rich_copy;

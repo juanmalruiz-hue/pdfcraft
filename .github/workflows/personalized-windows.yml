@@ -2,7 +2,7 @@ name: PdfCraft personalizado - Windows x64
 
 on:
   push:
-    branches: [firma-personalizada-v0.23.2]
+    branches: [firma-personalizada-v0.23.2, pdfcraft-color-bn]
   workflow_dispatch:
 
 permissions:
@@ -14,9 +14,9 @@ concurrency:
 
 jobs:
   portable:
-    if: github.ref == 'refs/heads/firma-personalizada-v0.23.2'
+    if: github.ref == 'refs/heads/firma-personalizada-v0.23.2' || github.ref == 'refs/heads/pdfcraft-color-bn'
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
       CARGO_PROFILE_RELEASE_LTO: "false"
@@ -75,6 +75,23 @@ jobs:
         run: |
           cargo test --release --locked --target x86_64-pc-windows-msvc -p pdfcraft-ui-egui --lib page_signature_badges_leave_page_clean
           if ($LASTEXITCODE -ne 0) { throw 'Signature page badge test failed' }
+      - name: Quick PDF engine tests (geometry, grayscale, signatures and permissions)
+        shell: pwsh
+        run: |
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p pdfcraft-engine --lib quick_pdf_
+          if ($LASTEXITCODE -ne 0) { throw 'Quick PDF engine tests failed' }
+      - name: Existing print regression tests
+        shell: pwsh
+        run: |
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p pdfcraft-print --lib
+          if ($LASTEXITCODE -ne 0) { throw 'Print regression tests failed' }
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p pdfcraft-engine --lib spooler::tests
+          if ($LASTEXITCODE -ne 0) { throw 'Spooler regression tests failed' }
+      - name: Quick PDF output name tests
+        shell: pwsh
+        run: |
+          cargo test --release --locked --target x86_64-pc-windows-msvc -p pdfcraft-ui-egui --lib quick_pdf_
+          if ($LASTEXITCODE -ne 0) { throw 'Quick PDF output tests failed' }
       - name: Build Windows desktop app and CLI
         shell: pwsh
         run: |
@@ -84,7 +101,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $stage = Join-Path $env:GITHUB_WORKSPACE 'dist/PdfCraft-0.23.2-Personalizado'
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'dist/PdfCraft-0.23.2-Personalizado-Color-BN'
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           $bin = 'target/x86_64-pc-windows-msvc/release'
           foreach ($check in @(@('pdfcraft.exe', 2), @('pdfcraft-cli.exe', 3))) {
@@ -112,7 +129,7 @@ jobs:
           & (Join-Path $stage 'pdfcraft-cli.exe') --version
           if ($LASTEXITCODE -ne 0) { throw 'CLI smoke test failed' }
           @(
-            'PdfCraft 0.23.2 - compilacion personalizada de prueba.'
+            'PdfCraft 0.23.2 - compilacion personalizada PDF COLOR y PDF B/N.'
             "Commit: $env:GITHUB_SHA"
             'Ejecutable no firmado por el fabricante original.'
             'Cerrar PdfCraft original antes de abrir pdfcraft.exe de esta carpeta.'
@@ -126,7 +143,7 @@ jobs:
       - name: Upload portable test build
         uses: actions/upload-artifact@v4
         with:
-          name: PdfCraft-0.23.2-Personalizado-Windows-x64
-          path: dist/PdfCraft-0.23.2-Personalizado/
+          name: PdfCraft-0.23.2-Personalizado-Color-BN-Windows-x64
+          path: dist/PdfCraft-0.23.2-Personalizado-Color-BN/
           if-no-files-found: error
           retention-days: 30
