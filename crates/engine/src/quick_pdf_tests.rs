@@ -124,3 +124,23 @@ fn quick_pdf_refuses_restricted_printing() {
     let locked_id = locked.open("locked.pdf", None, saved, Some("pw")).unwrap();
     assert_eq!(locked.print_original_size(locked_id), Err(EditError::NotPermitted("high-quality printing")));
 }
+
+#[test]
+fn quick_pdf_visible_crop_with_nonzero_origin_keeps_physical_size() {
+    use pdfcraft_cos::Object;
+    let mut cos = pdfcraft_cos::Document::open(Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::pages(&cos).remove(0);
+    cos.update_dict(page.obj, |d| {
+        d.set("MediaBox", Object::Array([0, 0, 500, 700].map(Object::Int).to_vec()));
+        d.set("CropBox", Object::Array([10, 20, 410, 620].map(Object::Int).to_vec()));
+        d.set("Rotate", Object::Int(90));
+        d.set("UserUnit", Object::Int(2));
+    }).unwrap();
+    let original = Arc::new(pdfcraft_cos::write_full(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap());
+    let mut s = Session::new();
+    let id = s.open("cropped.pdf", None, original.clone(), None).unwrap();
+    let bytes = s.print_original_size(id).unwrap();
+    let output = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+    assert_eq!(pdfcraft_model::pages(&output)[0].display_size(&output), (1200.0, 800.0));
+    assert_eq!(s.get(id).unwrap().bytes.as_ref(), original.as_ref());
+}
