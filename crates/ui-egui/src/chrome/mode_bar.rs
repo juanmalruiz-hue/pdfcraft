@@ -61,6 +61,10 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // A tab shows its tools panel. With the panel closed, no tab is selected, so the
         // framework can select the same workspace again by pointer, keyboard, or accessibility.
         let shown = MODES.iter().position(|(mode, _)| app.left_open() && *mode == app.mode);
+        #[cfg(not(target_arch = "wasm32"))]
+        let quick_pdf_enabled = app.active_ids().is_some() && app.prompts.quick_pdf.is_none();
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut quick_pdf_request = None;
         Bar::new(tl!("Modes"), BarKind::Tool)
             .trailing(|ui, _| {
                 if hidden.toolbar {
@@ -78,12 +82,11 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     IconButton::command(IconId::new("printer"), "print.dialog").show(ui);
                     #[cfg(not(target_arch = "wasm32"))]
                     {
-                        let enabled = app.active_ids().is_some() && app.prompts.quick_pdf.is_none();
-                        if Button::new("PDF COLOR").enabled(enabled).show(ui).clicked() {
-                            app.start_quick_pdf(false);
+                        if Button::new("PDF COLOR").enabled(quick_pdf_enabled).show(ui).clicked() {
+                            quick_pdf_request = Some(false);
                         }
-                        if Button::new("PDF B/N").enabled(enabled).show(ui).clicked() {
-                            app.start_quick_pdf(true);
+                        if Button::new("PDF B/N").enabled(quick_pdf_enabled).show(ui).clicked() {
+                            quick_pdf_request = Some(true);
                         }
                     }
                 }
@@ -118,6 +121,10 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     }
                 }
             });
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(gray) = quick_pdf_request {
+            app.start_quick_pdf(gray);
+        }
     });
     if app.palette_open {
         let ctx = ui.ctx().clone();
